@@ -76,6 +76,19 @@ https://github.com/orgs/community/discussions/55852
 git credential-osxkeychain erase host=github.com protocol=https
 ```
 
+## Dark mode in jupyter notebook (paste at top cell)
+```python
+DARK_MODE = True
+if DARK_MODE:
+    plt.style.use("dark_background")
+    plt.rcParams["figure.facecolor"] = "#000000"
+    plt.rcParams["axes.facecolor"] = "#000000"
+    plt.rcParams["savefig.facecolor"] = "#000000"
+else:
+    plt.style.use("default")
+    plt.rcParams.update(plt.rcParamsDefault)
+```
+
 ## Showing an image in RStudio
 
 ```r

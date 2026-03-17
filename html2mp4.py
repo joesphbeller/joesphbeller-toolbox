@@ -18,10 +18,11 @@ from pathlib import Path
 
 
 FRAME_PATTERN = re.compile(
-	r"frames\[(\d+)\]\s*=\s*[\"']data:image/([a-zA-Z0-9.+-]+);base64,([^\"']+)[\"']\s*;"
+	r"frames\[(\d+)\]\s*=\s*[\"']data:image/([a-zA-Z0-9.+-]+);base64,([\s\S]*?)[\"']\s*;?",
+	re.IGNORECASE,
 )
 INTERVAL_PATTERN = re.compile(
-	r"new\s+Animation\s*\([^\)]*?,\s*[^,]+,\s*[^,]+,\s*(\d+)\s*,",
+	r"new\s+Animation\s*\([^\)]*?,\s*[^,]+,\s*[^,]+,\s*([0-9]*\.?[0-9]+)\s*,",
 	re.IGNORECASE,
 )
 
@@ -66,13 +67,14 @@ def detect_fps(html_text: str) -> float:
 
 
 def extract_frames(html_text: str):
-	normalized = html_text.replace("\\\n", "")
+	normalized = re.sub(r"\\\s*\r?\n", "", html_text)
 	frames = {}
 
 	for match in FRAME_PATTERN.finditer(normalized):
 		index = int(match.group(1))
 		image_ext = match.group(2).lower().replace("jpeg", "jpg")
-		payload = re.sub(r"\s+", "", match.group(3))
+		# Matplotlib often wraps base64 strings with JS line-continuation backslashes.
+		payload = re.sub(r"[\\\s]+", "", match.group(3))
 		try:
 			data = base64.b64decode(payload, validate=True)
 		except Exception as exc:
@@ -118,6 +120,8 @@ def run_ffmpeg(frames_dir: Path, extension: str, fps: float, output_path: Path) 
 		f"{fps:.6f}",
 		"-i",
 		input_pattern,
+		"-vf",
+		"pad=ceil(iw/2)*2:ceil(ih/2)*2",
 		"-c:v",
 		"libx264",
 		"-pix_fmt",
