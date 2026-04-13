@@ -96,3 +96,10 @@ library(plotly)
 library(EBImage)
 plot_ly(type="image", z = sarcoma@images$slice1.008um@image*255)
 ```
+
+## Making an osx-arm64 native env
+```bash
+CONDA_SUBDIR=osx-arm64 conda create -n native numpy -c conda-forge
+conda activate native 
+conda config --env --set subdir osx-arm64
+```
