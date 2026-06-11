@@ -54,6 +54,12 @@ docker run -it -v $dir_to_mount --name myRivet -p 8888:8888 $docker_image
 
 ## Combining pdfs
 
+### BETTER OPTION FOR COMBINING PDFS as of 2026-06: Use `pdfunite` instead of `convert`
+```bash
+pdfunite $file1.pdf $file2.pdf $combined.pdf
+``` 
+
+Old option which had worked for me:
 ```bash
 convert -density 300 $file1.pdf $file2.pdf -quality 100 $combined.pdf
 ```
