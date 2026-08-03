@@ -99,24 +99,38 @@ def find_frames(source_dir, extension=None):
 
 
 def copy_one_dat(src, dst):
-    """Copy a single dat file. Returns (src, dst) on success."""
-    shutil.copy2(src, dst)
+    """Copy a single dat file. Returns (src, dst) on success.
+
+    Copies to a temporary file first, then atomically renames into place,
+    so a failed copy never leaves a partial file under the final name.
+    """
+    tmp = f"{dst}.partial"
+    shutil.copy2(src, tmp)
+    os.replace(tmp, dst)
     return (src, dst)
 
 
 def find_spectrum_file(source_dir):
-    """Return the path of the .spectrum file in source_dir, or None."""
-    for f in os.listdir(source_dir):
-        if f.endswith('.spectrum'):
-            return os.path.join(source_dir, f)
+    """Return the path of the .spectrum file in source_dir, or None.
+
+    Sorts matches naturally so the result is deterministic if multiple exist.
+    """
+    matches = sorted((f for f in os.listdir(source_dir) if f.endswith('.spectrum')),
+                  key=natural_key)
+    if matches:
+        return os.path.join(source_dir, matches[0])
     return None
 
 
 def find_cfg_template(source_dir):
-    """Return the path of an .imaq.cfg file in source_dir, or None."""
-    for f in os.listdir(source_dir):
-        if f.endswith('.imaq.cfg'):
-            return os.path.join(source_dir, f)
+    """Return the path of an .imaq.cfg file in source_dir, or None.
+
+    Sorts matches naturally so the result is deterministic if multiple exist.
+    """
+    matches = sorted((f for f in os.listdir(source_dir) if f.endswith('.imaq.cfg')),
+                  key=natural_key)
+    if matches:
+        return os.path.join(source_dir, matches[0])
     return None
 
 
@@ -124,39 +138,48 @@ def create_cfg(output_dir, spectrum_path, template_path=None):
     """Create frame0000000.imaq.cfg in output_dir.
 
     If template_path is provided, use it as the base (preserving acquisition
-    settings like window height/width). Otherwise, fall back to a hardcoded
-    template. The Spectrum file path is always updated to point at the copied
-    spectrum file, and the creation date/time are refreshed.
+    settings like window height/width). Otherwise, fall back to a minimal
+    template with 'Unknown'/0 placeholders (the example cfg only showed the
+    minimum fields that must be present). The Spectrum file path is always
+    updated to point at the copied spectrum file, and the creation
+    date/time are refreshed.
     """
     now = datetime.datetime.now()
     creation_date = now.strftime('%a, %b %d, %Y')
-    creation_time = now.strftime('%-I:%M %p')
+    # '%-I' (no leading zero) is Unix-only; strip the zero manually for Windows compat
+    creation_time = now.strftime('%I:%M %p').lstrip('0')
 
     if template_path and os.path.isfile(template_path):
         with open(template_path, 'r') as f:
             lines = f.read().splitlines()
     else:
+        # Minimal fallback template — the example cfg only showed the required
+        # fields, so fill string fields with "Unknown" and numeric fields with 0
+        # (keeps them parseable as integers) when no source template exists.
         lines = [
             '[HISTORY]',
-            'OS Name = "Windows 10 Pro "',
-            'Application Name = "RealTime_SDOCT_IMAQ_U8_State_Space_Octoplus.vi"',
-            'LabView version = "19.0f1"',
-            'Creation Date = "Fri, Jul 31, 2026"',
-            'Creation Time = "4:13 PM"',
+            'OS Name = "Unknown"',
+            'Application Name = "Unknown"',
+            'LabView version = "Unknown"',
+            'Creation Date = "Unknown"',
+            'Creation Time = "Unknown"',
             'Comments = ""',
-            'OCTLib DLL name = "OCTLib_64.dll"',
-            'OCTLib DLL version = "0.0.7.1"',
+            'OCTLib DLL name = "Unknown"',
+            'OCTLib DLL version = "Unknown"',
             '',
             '[IMAQ]',
-            'Interface Name = "img0"',
-            'Acquisition Window Height = 600',
-            'Acquisition Window Width = 2048',
+            'Interface Name = "Unknown"',
+            'Acquisition Window Height = 0',
+            'Acquisition Window Width = 0',
             'Pixel Depth = 0',
             'Frame timeout (ms) = 0',
             'Spectrum file path = ""',
         ]
 
-    # Update creation date/time and spectrum path
+    # Update creation date/time and spectrum path.
+    # If the template lacks a Spectrum file path line, append one so the
+    # output cfg always points at the copied spectrum file.
+    has_spectrum_line = any(line.startswith('Spectrum file path') for line in lines)
     out_lines = []
     for line in lines:
         if line.startswith('Creation Date'):
@@ -167,6 +190,8 @@ def create_cfg(output_dir, spectrum_path, template_path=None):
             out_lines.append(f'Spectrum file path = "{spectrum_path}"')
         else:
             out_lines.append(line)
+    if not has_spectrum_line:
+        out_lines.append(f'Spectrum file path = "{spectrum_path}"')
 
     cfg_path = os.path.join(output_dir, 'frame0000000.imaq.cfg')
     with open(cfg_path, 'w') as f:
@@ -297,22 +322,31 @@ def main():
             print()
 
         # --- Pre-flight check: refuse to overwrite any existing destination ---
+        # Also catch leftover '.partial' files from a previously interrupted run.
         existing = [dst for _, dst in copy_tasks if os.path.exists(dst)]
-        if existing:
+        partials = [dst for _, dst in copy_tasks if os.path.exists(f"{dst}.partial")]
+        if existing or partials:
+            if existing:
+                sys.exit(
+                    f"ERROR: refusing to overwrite {len(existing)} existing file(s), e.g.:\n"
+                    f"  {existing[0]}\n"
+                    "Remove the existing stitched files (or use a fresh output directory) and re-run."
+                )
             sys.exit(
-                f"ERROR: refusing to overwrite {len(existing)} existing file(s), e.g.:\n"
-                f"  {existing[0]}\n"
-                "Remove the existing stitched files (or use a fresh output directory) and re-run."
+                f"ERROR: found {len(partials)} leftover '.partial' file(s) from a previous run, e.g.:\n"
+                f"  {partials[0]}.partial\n"
+                "Remove them (or use a fresh output directory) and re-run."
             )
 
         # --- Copy all dats in parallel (dat-level) ---
         print(f"Copying {total} frame(s) with {args.workers} worker(s)...")
         results = []
-        if _HAS_TQDM:
-            # tqdm writes to the real stdout (console only), not the log file
-            with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as executor:
-                futures = {executor.submit(copy_one_dat, src, dst): (src, dst)
-                           for src, dst in copy_tasks}
+        copy_error = None
+        with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as executor:
+            futures = {executor.submit(copy_one_dat, src, dst): (src, dst)
+                       for src, dst in copy_tasks}
+            if _HAS_TQDM:
+                # tqdm writes to the real stdout (console only), not the log file
                 for future in tqdm(concurrent.futures.as_completed(futures),
                                    total=total, desc='Stitching dats', unit='dat',
                                    file=original_stdout):
@@ -320,32 +354,46 @@ def main():
                     try:
                         result = future.result()
                     except Exception as e:
-                        sys.exit(f"ERROR: failed to copy {src} -> {dst}: {e}")
+                        copy_error = f"ERROR: failed to copy {src} -> {dst}: {e}"
+                        # Cancel remaining futures so we don't wait for all of them
+                        for f in futures:
+                            f.cancel()
+                        break
                     results.append(result)
-        else:
-            # Fallback: simple counter if tqdm is not installed
-            with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as executor:
-                futures = {executor.submit(copy_one_dat, src, dst): (src, dst)
-                           for src, dst in copy_tasks}
+            else:
+                # Fallback: simple counter if tqdm is not installed
                 done = 0
                 for future in concurrent.futures.as_completed(futures):
                     src, dst = futures[future]
                     try:
                         result = future.result()
                     except Exception as e:
-                        sys.exit(f"ERROR: failed to copy {src} -> {dst}: {e}")
+                        copy_error = f"ERROR: failed to copy {src} -> {dst}: {e}"
+                        for f in futures:
+                            f.cancel()
+                        break
                     results.append(result)
                     done += 1
                     if done % 1000 == 0 or done == total:
                         print(f"  {done}/{total} copied", file=original_stdout)
+        if copy_error:
+            sys.exit(copy_error)
 
-        # Sort results back into stitched order for the log
-        results.sort(key=lambda pair: copy_tasks.index(pair))
+        # Sort results back into stitched order for the log.
+        # Use an order map rather than list.index() to keep this O(n log n)
+        # for large runs (e.g. 100k+ dats).
+        order_map = {task: i for i, task in enumerate(copy_tasks)}
+        results.sort(key=lambda pair: order_map[pair])
 
         # --- Copy the .spectrum file from the first directory ---
         # NOTE: This is arbitrary — the .spectrum files should be identical across
         # all directories, so we just take the one from the first directory in
         # stitched order (respecting --reverse).
+        # IMPORTANT: The spectrum file is located by scanning the source directory
+        # for the actual '.spectrum' file created with the dataset. The 'Spectrum
+        # file path' entry in the .cfg files references the path on the acquisition
+        # computer (e.g. F:\\Joesph\\...) and is NOT reliable for locating the file
+        # to copy, so it is never consulted here.
         spectrum_src = find_spectrum_file(first_dir)
         if spectrum_src is None:
             sys.exit(f"ERROR: no .spectrum file found in {first_dir}")
