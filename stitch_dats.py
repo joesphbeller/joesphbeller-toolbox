@@ -16,11 +16,18 @@ these dats are imaging over a volume and then being shifted. It's not gaurenteed
 '''
 
 import argparse
+import concurrent.futures
 import datetime
 import os
 import re
 import shutil
 import sys
+
+try:
+    from tqdm import tqdm
+    _HAS_TQDM = True
+except ImportError:
+    _HAS_TQDM = False
 
 
 STITCH_ORDER_FILENAME = 'stitch_order.txt'
@@ -91,12 +98,89 @@ def find_frames(source_dir, extension=None):
     return [], None
 
 
+def copy_one_dat(src, dst):
+    """Copy a single dat file. Returns (src, dst) on success."""
+    shutil.copy2(src, dst)
+    return (src, dst)
+
+
+def find_spectrum_file(source_dir):
+    """Return the path of the .spectrum file in source_dir, or None."""
+    for f in os.listdir(source_dir):
+        if f.endswith('.spectrum'):
+            return os.path.join(source_dir, f)
+    return None
+
+
+def find_cfg_template(source_dir):
+    """Return the path of an .imaq.cfg file in source_dir, or None."""
+    for f in os.listdir(source_dir):
+        if f.endswith('.imaq.cfg'):
+            return os.path.join(source_dir, f)
+    return None
+
+
+def create_cfg(output_dir, spectrum_path, template_path=None):
+    """Create frame0000000.imaq.cfg in output_dir.
+
+    If template_path is provided, use it as the base (preserving acquisition
+    settings like window height/width). Otherwise, fall back to a hardcoded
+    template. The Spectrum file path is always updated to point at the copied
+    spectrum file, and the creation date/time are refreshed.
+    """
+    now = datetime.datetime.now()
+    creation_date = now.strftime('%a, %b %d, %Y')
+    creation_time = now.strftime('%-I:%M %p')
+
+    if template_path and os.path.isfile(template_path):
+        with open(template_path, 'r') as f:
+            lines = f.read().splitlines()
+    else:
+        lines = [
+            '[HISTORY]',
+            'OS Name = "Windows 10 Pro "',
+            'Application Name = "RealTime_SDOCT_IMAQ_U8_State_Space_Octoplus.vi"',
+            'LabView version = "19.0f1"',
+            'Creation Date = "Fri, Jul 31, 2026"',
+            'Creation Time = "4:13 PM"',
+            'Comments = ""',
+            'OCTLib DLL name = "OCTLib_64.dll"',
+            'OCTLib DLL version = "0.0.7.1"',
+            '',
+            '[IMAQ]',
+            'Interface Name = "img0"',
+            'Acquisition Window Height = 600',
+            'Acquisition Window Width = 2048',
+            'Pixel Depth = 0',
+            'Frame timeout (ms) = 0',
+            'Spectrum file path = ""',
+        ]
+
+    # Update creation date/time and spectrum path
+    out_lines = []
+    for line in lines:
+        if line.startswith('Creation Date'):
+            out_lines.append(f'Creation Date = "{creation_date}"')
+        elif line.startswith('Creation Time'):
+            out_lines.append(f'Creation Time = "{creation_time}"')
+        elif line.startswith('Spectrum file path'):
+            out_lines.append(f'Spectrum file path = "{spectrum_path}"')
+        else:
+            out_lines.append(line)
+
+    cfg_path = os.path.join(output_dir, 'frame0000000.imaq.cfg')
+    with open(cfg_path, 'w') as f:
+        f.write('\n'.join(out_lines) + '\n')
+    return cfg_path
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='Stitch (copy + sequentially rename) .dat frame files from the directories '
                     'listed in stitch_order.txt into the same directory as the txt file. '
                     'Original files are never modified or moved; existing files are never overwritten. '
-                    'A timestamped log file is written to the output directory.'
+                    'A timestamped log file is written to the output directory. '
+                    'Copies are parallelized at the individual dat level.'
     )
     parser.add_argument('path', type=str,
                         help='Path to the directory containing stitch_order.txt')
@@ -107,11 +191,16 @@ def main():
     parser.add_argument('--extension', type=str, default=None,
                         help='File extension to match (e.g. ".dat"). Defaults to ".dat", '
                              'falling back to ".SDOCT" when no .dat files are present.')
+    parser.add_argument('--workers', type=int, default=os.cpu_count(),
+                        help='Number of parallel copy workers. Defaults to the number of CPU cores.')
     args = parser.parse_args()
 
     output_dir = os.path.abspath(args.path)
     if not os.path.isdir(output_dir):
         sys.exit(f"ERROR: directory does not exist: {output_dir}")
+
+    if args.workers < 1:
+        sys.exit(f"ERROR: --workers must be >= 1 (got {args.workers})")
 
     # --- Set up logging: tee stdout and stderr to a timestamped log file ---
     timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -134,6 +223,7 @@ def main():
         print(f"Output directory:    {output_dir}")
         print(f"Log file:            {log_path}")
         print(f"Reverse (--reverse): {args.reverse}")
+        print(f"Workers:             {args.workers}")
         if args.extension:
             print(f"Extension override:  {args.extension}")
         print('=' * 60)
@@ -191,7 +281,10 @@ def main():
             print(f"Matching extension:   {extension_used}")
         print()
 
-        # Copy + rename all frames sequentially across directories
+        # --- Pre-compute the full list of (src, dst) copy tasks in stitched order ---
+        # Each dat's destination filename is fully determined by its global index,
+        # so every copy is independent and can be parallelized at the dat level.
+        copy_tasks = []  # list of (src, dst)
         total = 0
         for src_dir, frames in dir_frames:
             print(f"{src_dir}: {len(frames)} frame(s)")
@@ -199,16 +292,88 @@ def main():
                 total += 1
                 new_name = f"{prefix}{total:0{counter_width}d}{suffix}"
                 dst = os.path.join(output_dir, new_name)
-                if os.path.exists(dst):
-                    sys.exit(
-                        f"ERROR: refusing to overwrite existing file: {dst}\n"
-                        "Remove the existing stitched files (or use a fresh output directory) and re-run."
-                    )
                 src = os.path.join(src_dir, frame)
-                shutil.copy2(src, dst)
-                print(f"  {frame} -> {new_name}")
+                copy_tasks.append((src, dst))
             print()
 
+        # --- Pre-flight check: refuse to overwrite any existing destination ---
+        existing = [dst for _, dst in copy_tasks if os.path.exists(dst)]
+        if existing:
+            sys.exit(
+                f"ERROR: refusing to overwrite {len(existing)} existing file(s), e.g.:\n"
+                f"  {existing[0]}\n"
+                "Remove the existing stitched files (or use a fresh output directory) and re-run."
+            )
+
+        # --- Copy all dats in parallel (dat-level) ---
+        print(f"Copying {total} frame(s) with {args.workers} worker(s)...")
+        results = []
+        if _HAS_TQDM:
+            # tqdm writes to the real stdout (console only), not the log file
+            with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as executor:
+                futures = {executor.submit(copy_one_dat, src, dst): (src, dst)
+                           for src, dst in copy_tasks}
+                for future in tqdm(concurrent.futures.as_completed(futures),
+                                   total=total, desc='Stitching dats', unit='dat',
+                                   file=original_stdout):
+                    src, dst = futures[future]
+                    try:
+                        result = future.result()
+                    except Exception as e:
+                        sys.exit(f"ERROR: failed to copy {src} -> {dst}: {e}")
+                    results.append(result)
+        else:
+            # Fallback: simple counter if tqdm is not installed
+            with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as executor:
+                futures = {executor.submit(copy_one_dat, src, dst): (src, dst)
+                           for src, dst in copy_tasks}
+                done = 0
+                for future in concurrent.futures.as_completed(futures):
+                    src, dst = futures[future]
+                    try:
+                        result = future.result()
+                    except Exception as e:
+                        sys.exit(f"ERROR: failed to copy {src} -> {dst}: {e}")
+                    results.append(result)
+                    done += 1
+                    if done % 1000 == 0 or done == total:
+                        print(f"  {done}/{total} copied", file=original_stdout)
+
+        # Sort results back into stitched order for the log
+        results.sort(key=lambda pair: copy_tasks.index(pair))
+
+        # --- Copy the .spectrum file from the first directory ---
+        # NOTE: This is arbitrary — the .spectrum files should be identical across
+        # all directories, so we just take the one from the first directory in
+        # stitched order (respecting --reverse).
+        spectrum_src = find_spectrum_file(first_dir)
+        if spectrum_src is None:
+            sys.exit(f"ERROR: no .spectrum file found in {first_dir}")
+        spectrum_dst = os.path.join(output_dir, 'frame0000000.spectrum')
+        if os.path.exists(spectrum_dst):
+            sys.exit(f"ERROR: refusing to overwrite existing file: {spectrum_dst}")
+        shutil.copy2(spectrum_src, spectrum_dst)
+        print(f"Copied spectrum file: {spectrum_src} -> {spectrum_dst}")
+
+        # --- Create the .cfg file ---
+        # Use an existing .imaq.cfg from the first directory as a template if
+        # present (preserves acquisition settings); otherwise use the hardcoded
+        # fallback template.
+        cfg_template = find_cfg_template(first_dir)
+        if cfg_template:
+            print(f"Using .cfg template from: {cfg_template}")
+        else:
+            print("No .imaq.cfg found in first directory; using built-in template.")
+        cfg_path = create_cfg(output_dir, spectrum_dst, template_path=cfg_template)
+        print(f"Created config file: {cfg_path}")
+
+        # --- Print the copy log in stitched order ---
+        print()
+        print("Copy log (in stitched order):")
+        for src, dst in results:
+            print(f"  {src} -> {dst}")
+
+        print()
         print(f"Done. Copied and renamed {total} frame(s) into {output_dir}")
         print(f"Log saved to: {log_path}")
 
