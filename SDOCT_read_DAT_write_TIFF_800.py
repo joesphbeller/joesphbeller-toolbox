@@ -218,14 +218,15 @@ def process_and_save(path, cfg_dict, imRange, save_modes, save_path, frame_rate,
     export(save_path, save_filename, save_modes, frame_rate, loops)
 
 
-def main(path, save_modes, imRange, frame_rate, num_threads, num_processes):
-    # Step 1: Check if tiffs directory already exists
-    save_path = os.path.join(path, 'tiffs')
+def main(path, save_modes, imRange, frame_rate, num_threads, num_processes, save_path=None):
+    # Step 1: Determine output directory, defaulting to a 'tiffs' folder inside the data directory
+    if save_path is None:
+        save_path = os.path.join(path, 'tiffs')
     if os.path.exists(save_path):
         print(f"WARNING: {save_path} already exists!")
         print("\nTo continue, you must either:")
-        print("  1. Rename the existing 'tiffs' directory, OR")
-        print("  2. Delete the existing 'tiffs' directory")
+        print(f"  1. Rename the existing '{os.path.basename(save_path)}' directory, OR")
+        print(f"  2. Delete the existing '{os.path.basename(save_path)}' directory")
         print("\nThis check ensures you don't accidentally overwrite existing data.")
         sys.exit(1)
     
@@ -255,12 +256,26 @@ def main(path, save_modes, imRange, frame_rate, num_threads, num_processes):
 
 if __name__ == "__main__":
     # Define arguments: path, and save mode using argparse
+    # RawDescriptionHelpFormatter keeps the epilog line breaks intact when shown via -h
     parser = argparse.ArgumentParser(
         description='Process SDOCT .dat files in parallel and save as TIFF series to the tiffs directory. '
                     'Then, depending on save_modes, will: (1) Leave the TIFF series in the directory (if "tiff_series" in save_modes), '
                     '(2) Convert the TIFF series into a TIFF stack (if "tiff_stack" in save_modes), '
                     '(3) Create an MP4 video from the series (if "mp4" in save_modes), '
-                    '(4) Remove the TIFF series if "tiff_series" is NOT in save_modes (cleanup).')
+                    '(4) Remove the TIFF series if "tiff_series" is NOT in save_modes (cleanup).',
+        epilog='examples:\n'
+               '  # basic usage: TIFF series only, all other options use defaults\n'
+               '  python SDOCT_read_DAT_write_TIFF_800.py /path/to/data\n'
+               '\n'
+               '  # save all formats: TIFF series + TIFF stack + MP4 video\n'
+               '  python SDOCT_read_DAT_write_TIFF_800.py /path/to/data --save_modes tiff_series tiff_stack mp4\n'
+               '\n'
+               '  # MP4 only (TIFF series is removed after encoding)\n'
+               '  python SDOCT_read_DAT_write_TIFF_800.py /path/to/data --save_modes mp4 --frame_rate 60\n'
+               '\n'
+               '  # save outputs to a custom location instead of the default tiffs folder\n'
+               '  python SDOCT_read_DAT_write_TIFF_800.py /path/to/data --save_path /path/to/output',
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('path', type=str, help='Path to the directory containing .dat files and configuration.')
     parser.add_argument('--save_modes', nargs='+', default=['tiff_series'], 
                         choices=['tiff_series', 'tiff_stack', 'mp4'],
@@ -269,5 +284,6 @@ if __name__ == "__main__":
     parser.add_argument('--frame_rate', type=int, default=100, help='Enter frame rate for mp4 saving (default: 100)')
     parser.add_argument('--num_threads', type=int, default=1, help='Number of threads for NumPy operations per process (default: 1)')
     parser.add_argument('--num_processes', type=int, default=4, help='Number of parallel processes for frame processing (default: 4)')
+    parser.add_argument('--save_path', type=str, default=None, help='Output directory for TIFFs/videos (default: <path>/tiffs)')
     args = parser.parse_args()
-    main(args.path, args.save_modes, tuple(map(int, args.imRange.split(','))), args.frame_rate, args.num_threads, args.num_processes)
+    main(args.path, args.save_modes, tuple(map(int, args.imRange.split(','))), args.frame_rate, args.num_threads, args.num_processes, args.save_path)
