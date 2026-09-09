@@ -17,13 +17,13 @@ wsl -u $username
 ffmpeg -i "$input_file" -c:v libx264 -c:a aac -strict experimental -r ntsc -vf "scale=iw:ih" "$output_file"
 ```
 
-## Reading out contents of file while file updates
+## Reading out contents of file while file updates (good for log files while software is running)
 
 ```bash
 tail -f file.out
 ```
 
-## Mounting a network in terminal
+## Mounting a network in terminal (linux/bash/zsh)
 
 ```bash
 sudo mount -t drvfs '$network location' $dir_to_mount
@@ -44,7 +44,7 @@ In wsl after:
 sudo mount -t drvfs $server_name $dir_name
 ```
 
-Then, when opening a folder, just enter `Z:` into search bar
+Then, when opening a folder, just enter `Z:` into search bar (in VSCode this is how I do it)
 
 ## Running docker with mounting to a local repo:
 
@@ -82,7 +82,7 @@ https://github.com/orgs/community/discussions/55852
 git credential-osxkeychain erase host=github.com protocol=https
 ```
 
-## Dark mode in jupyter notebook (paste at top cell)
+## Dark mode in jupyter notebook/interactive python (paste at top cell)
 ```python
 DARK_MODE = True
 if DARK_MODE:
@@ -108,4 +108,10 @@ plot_ly(type="image", z = sarcoma@images$slice1.008um@image*255)
 CONDA_SUBDIR=osx-arm64 conda create -n native numpy -c conda-forge
 conda activate native 
 conda config --env --set subdir osx-arm64
+```
+
+## Turning a conda env into a kernel which you can use with interactive python (ipy)
+```bash
+# replace $env_name with the name of your conda env, and $display_name with the name you want to see in the kernel list
+python -m ipykernel install --user --name=$env_name --display-name="$display_name"
 ```
