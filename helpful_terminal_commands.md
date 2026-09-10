@@ -115,3 +115,9 @@ conda config --env --set subdir osx-arm64
 # replace $env_name with the name of your conda env, and $display_name with the name you want to see in the kernel list
 python -m ipykernel install --user --name=$env_name --display-name="$display_name"
 ```
+
+## Display a message on the monitor (windows cmd)
+```cmd
+# this is helpful when you ssh and want to let users on the monitor know you are running scripts
+msg * "Your message here"
+```
