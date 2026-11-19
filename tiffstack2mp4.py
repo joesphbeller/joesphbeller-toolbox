@@ -225,11 +225,13 @@ def encode_with_ffmpeg(frames: list[Image.Image], fps: float, output_path: Path)
             "-i",
             str(temp_dir / "frame_%06d.png"),
             "-vf",
-            "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            "pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=in_range=full:out_range=full", # sep 19 2026: keep full color range so mp4 brightness matches the source tiffs
             "-c:v",
             "libx264",
             "-pix_fmt",
             "yuv420p",
+            "-color_range", # sep 19 2026: keep full color range so mp4 brightness matches the source tiffs
+            "2", # sep 19 2026: keep full color range so mp4 brightness matches the source tiffs
             str(output_path),
         ]
 
