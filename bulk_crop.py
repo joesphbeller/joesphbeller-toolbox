@@ -22,6 +22,7 @@ crop_box = (*args.tl, *args.br)
 files = sorted([
     *input_dir.glob("*.jpeg"),
     *input_dir.glob("*.jpg"),
+    *input_dir.glob("*.png"),
 ])
 
 if not files:
