@@ -41,8 +41,12 @@ def read_cfg(path):
                         cfg_dict[key] = value.strip('"')
     return cfg_dict
 
-def optimize(path, cfg_dict, spectrum, k_space, new_ks, hann_rep_matrix, imRange):
+def optimize(path, cfg_dict, spectrum, k_space, new_ks, hann_rep_matrix, imRange, crop_params=None):
     """Process first .dat file to determine crop parameters for X and Y axes."""
+
+    if crop_params is not None:
+        return crop_params
+    
     dat_files = natsorted([f for f in os.listdir(path) if f.endswith('.dat')])
     
     # Process first file (or first one computer finds for speed)
@@ -132,7 +136,7 @@ def process(path, cfg_dict, spectrum, k_space, new_ks, hann_rep_matrix, imRange,
     """Process all .dat files in parallel and save as TIFF series."""
     dat_files = natsorted([f for f in os.listdir(path) if f.endswith('.dat')])
     loops = len(dat_files)
-    save_filename = path.split('/')[-2]
+    save_filename = os.path.basename(os.path.normpath(path))
     num_digits = len(str(loops))
     
     # Prepare arguments for parallel processing
@@ -188,7 +192,7 @@ def export(save_path, save_filename, save_modes, frame_rate, loops):
             os.remove(tiff_file)
         print("Cleanup complete")
 
-def process_and_save(path, cfg_dict, imRange, save_modes, save_path, frame_rate, num_processes):
+def process_and_save(path, cfg_dict, imRange, save_modes, save_path, frame_rate, num_processes, crop_params=None):
     """Process .dat files in parallel and save as TIFF series to the tiffs directory.
     Then, depending on save_modes, will:
     - Leave the TIFF series in the directory (if 'tiff_series' in save_modes)
@@ -208,7 +212,7 @@ def process_and_save(path, cfg_dict, imRange, save_modes, save_path, frame_rate,
     hann_rep_matrix = np.tile(np.hanning(len(k_space)), (cfg_dict['Acquisition Window Height'], 1))
     
     # Step 1: Optimize. Get crop parameters from first frame
-    crop_params = optimize(path, cfg_dict, spectrum, k_space, new_ks, hann_rep_matrix, imRange)
+    crop_params = optimize(path, cfg_dict, spectrum, k_space, new_ks, hann_rep_matrix, imRange, crop_params)
     
     # Step 2: Process. Parallelize processing and save each .dat file as TIFF
     save_filename, loops = process(path, cfg_dict, spectrum, k_space, new_ks, hann_rep_matrix, 
@@ -218,7 +222,7 @@ def process_and_save(path, cfg_dict, imRange, save_modes, save_path, frame_rate,
     export(save_path, save_filename, save_modes, frame_rate, loops)
 
 
-def main(path, save_modes, imRange, frame_rate, num_threads, num_processes, save_path=None):
+def main(path, save_modes, imRange, frame_rate, num_threads, num_processes, save_path=None, crop_params=None):
     # Step 1: Determine output directory, defaulting to a 'tiffs' folder inside the data directory
     if save_path is None:
         save_path = os.path.join(path, 'tiffs')
@@ -239,7 +243,7 @@ def main(path, save_modes, imRange, frame_rate, num_threads, num_processes, save
     os.makedirs(save_path)
     
     # Step 3: Process and save with three discrete steps
-    process_and_save(path, cfg_dict, imRange, save_modes, save_path, frame_rate, num_processes)
+    process_and_save(path, cfg_dict, imRange, save_modes, save_path, frame_rate, num_processes, crop_params)
     
     # Print total execution time
     elapsed_time = time.time() - start_time
@@ -285,5 +289,11 @@ if __name__ == "__main__":
     parser.add_argument('--num_threads', type=int, default=1, help='Number of threads for NumPy operations per process (default: 1)')
     parser.add_argument('--num_processes', type=int, default=4, help='Number of parallel processes for frame processing (default: 4)')
     parser.add_argument('--save_path', type=str, default=None, help='Output directory for TIFFs/videos (default: <path>/tiffs)')
+    parser.add_argument('--crop_params', type=str, default=None, help='Optional crop parameters as "y_start,y_end,x_start,x_end" (e.g., "50,400,50,400"). If not provided, user will be prompted to input them after the first frame is displayed.')
     args = parser.parse_args()
-    main(args.path, args.save_modes, tuple(map(int, args.imRange.split(','))), args.frame_rate, args.num_threads, args.num_processes, args.save_path)
+    crop_params = (
+        tuple(map(int, args.crop_params.split(',')))
+        if args.crop_params is not None
+        else None
+    )
+    main(args.path, args.save_modes, tuple(map(int, args.imRange.split(','))), args.frame_rate, args.num_threads, args.num_processes, args.save_path, crop_params)
